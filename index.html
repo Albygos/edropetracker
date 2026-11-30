@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Business Income & Expense Tracker</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800"><div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useMemo,useRef}=React;
+const CUR='₹', LS='bizTracker.v2', MAXR=5000; // change CUR for another currency symbol
+firebase.initializeApp({
+  apiKey:"AIzaSyDl-mMKc4BWnMYiGl9FZgxKqfmYruSScco",
+  authDomain:"edrope--tracker.firebaseapp.com",
+  databaseURL:"https://edrope--tracker-default-rtdb.firebaseio.com",
+  projectId:"edrope--tracker",
+  storageBucket:"edrope--tracker.firebasestorage.app",
+  messagingSenderId:"879607708323",
+  appId:"1:879607708323:web:39f17fe27cf2c0fec09d16"
+});
+const db=firebase.database(), ENT=db.ref('entries'); // data lives at /entries/<id>
+const fmt=n=>CUR+(+n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+const today=()=>new Date().toLocaleDateString('en-CA');
+const uid=()=>Math.random().toString(36).slice(2,9);
+const num=v=>{const n=parseFloat(v);return isNaN(n)?0:n};
+const serial=iso=>{const [y,m,d]=iso.split('-').map(Number);return Date.UTC(y,m-1,d)/864e5+25569};
+const sortE=a=>[...a].sort((x,y)=>x.date.localeCompare(y.date));
+
+// Day 1..30 summary of the given entries for month ym (mirrors the Excel SUMIFS)
+function summarize(entries,ym){
+  const [y,m]=ym.split('-').map(Number), n=Math.min(30,new Date(y,m,0).getDate());
+  const rows=[...Array(n)].map((_,i)=>{
+    const date=`${ym}-${String(i+1).padStart(2,'0')}`, es=entries.filter(e=>e.date===date);
+    const s=es.reduce((a,e)=>a+e.spent,0), r=es.reduce((a,e)=>a+e.recv,0);
+    return {day:i+1,date,s,r,n:r-s};
+  });
+  return {rows,tot:rows.reduce((a,x)=>({s:a.s+x.s,r:a.r+x.r,n:a.n+x.n}),{s:0,r:0,n:0})};
+}
+
+// Build the 3-sheet workbook with live Excel formulas
+const N=(v,f,z)=>({t:'n',v,...(f&&{f}),...(z&&{z})}), S=(v,f)=>({t:'s',v,...(f&&{f})});
+function buildWB(entries,ym){
+  const E=sortE(entries), {rows,tot}=summarize(E,ym), D='Daily_Transactions', L=MAXR+1;
+  const dc=(iso,f)=>N(serial(iso),f,'yyyy-mm-dd'), H=a=>a.map(h=>S(h));
+  const s1=[H(['Date','Category','Amount Received','Amount Spent']),
+    ...E.map(e=>[dc(e.date),S(e.cat),e.recv?N(e.recv,null,'0.00'):null,e.spent?N(e.spent,null,'0.00'):null])];
+  const ex=E.filter(e=>e.spent>0), s2=[H(['Date','Category','Amount Spent'])];
+  for(let i=2;i<=ex.length+101;i++){ // Excel-2010+ compatible filter, no array entry needed
+    const e=ex[i-2], f=c=>`IFERROR(INDEX(${D}!$${c}$1:$${c}$${L},AGGREGATE(15,6,ROW(${D}!$D$2:$D$${L})/(${D}!$D$2:$D$${L}>0),ROWS(A$2:A${i}))),"")`;
+    s2.push([e?dc(e.date,f('A')):S('',f('A')),S(e?e.cat:'',f('B')),e?N(e.spent,f('D'),'0.00'):S('',f('D'))]);
+  }
+  const n=rows.length, t=n+2, last=n+1;
+  const s3=[[...H(['Day / Date','Total Spending','Total Received','Net Daily Balance'])]];
+  rows.forEach((x,i)=>{const r=i+2;s3.push([dc(x.date),
+    N(x.s,`SUMIFS(${D}!$D$2:$D$${L},${D}!$A$2:$A$${L},A${r})`,'0.00'),
+    N(x.r,`SUMIFS(${D}!$C$2:$C$${L},${D}!$A$2:$A$${L},A${r})`,'0.00'),
+    N(x.n,`C${r}-B${r}`,'0.00')]);});
+  s3.push([S('TOTAL'),N(tot.s,`SUM(B2:B${last})`,'0.00'),N(tot.r,`SUM(C2:C${last})`,'0.00'),N(tot.n,`SUM(D2:D${last})`,'0.00')]);
+  const mk=(a,w)=>{const ws=XLSX.utils.aoa_to_sheet(a);ws['!cols']=w.map(wch=>({wch}));return ws};
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,mk(s1,[14,22,18,16]),D);
+  XLSX.utils.book_append_sheet(wb,mk(s2,[14,22,16]),'Expense_Log');
+  XLSX.utils.book_append_sheet(wb,mk(s3,[18,16,16,18]),'Monthly_Summary');
+  return wb;
+}
+
+const inp='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+const btn='rounded-lg px-3 py-2 text-sm font-medium transition ';
+const th='px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 bg-slate-100 whitespace-nowrap';
+const td='px-3 py-2 text-sm whitespace-nowrap';
+const sign=n=>n>0?'text-emerald-600':n<0?'text-rose-600':'text-slate-700';
+const Card=({label,value,tone})=><div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+  <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+  <div className={'mt-1 text-xl font-bold sm:text-2xl '+tone}>{value}</div></div>;
+
+function App(){
+  const [entries,setEntries]=useState([]);
+  const [status,setStatus]=useState('loading'); // loading | live | offline | denied
+  const local=useMemo(()=>{try{return JSON.parse(localStorage.getItem(LS))||[]}catch(e){return []}},[]);
+  const [tab,setTab]=useState('daily');
+  const [mode,setMode]=useState('month'); // day | month | year | all
+  const [from,setFrom]=useState(today().slice(0,8)+'01'), [to,setTo]=useState(today());
+  const [fd,setFd]=useState(today()), [fm,setFm]=useState(today().slice(0,7)), [fy,setFy]=useState(today().slice(0,4));
+  const blank={date:today(),cat:'',recv:'',spent:''};
+  const [f,setF]=useState(blank), [editId,setEditId]=useState(null), [msg,setMsg]=useState('');
+  const formRef=useRef();
+  const toast=m=>{setMsg(m);setTimeout(()=>setMsg(''),3000)};
+
+  useEffect(()=>{ // realtime listener: every add/edit/delete (from any device) updates instantly
+    const on=ENT.on('value',snap=>{
+      const v=snap.val()||{};
+      setEntries(Object.entries(v).map(([id,x])=>({id,date:x.date||'',cat:x.cat||'',recv:num(x.recv),spent:num(x.spent)})).filter(e=>e.date));
+      setStatus('live');
+    },err=>setStatus(err.code==='PERMISSION_DENIED'?'denied':'offline'));
+    const conn=db.ref('.info/connected'), cb=conn.on('value',s=>setStatus(p=>p==='denied'?p:s.val()?'live':'offline'));
+    return()=>{ENT.off('value',on);conn.off('value',cb)};
+  },[]);
+  const fail=e=>toast(e.code==='PERMISSION_DENIED'?'Permission denied — check database rules':'Failed: '+e.message);
+  const importLocal=()=>{local.forEach(x=>{const {id,...row}=x;ENT.push(row).catch(fail)});localStorage.removeItem(LS);toast(`Uploading ${local.length} local entries…`);setTimeout(()=>location.reload(),1200)};
+
+  const shown=useMemo(()=>sortE(entries.filter(e=>
+    mode==='day'?e.date===fd:mode==='month'?e.date.startsWith(fm):mode==='year'?e.date.startsWith(fy):mode==='custom'?(e.date>=from&&e.date<=to):true)),[entries,mode,fd,fm,fy,from,to]);
+  const expenses=shown.filter(e=>e.spent>0);
+  const ym=mode==='day'?fd.slice(0,7):mode==='month'?fm:(shown.length?shown[shown.length-1].date.slice(0,7):fm);
+  const sum=useMemo(()=>summarize(shown,ym),[shown,ym]);
+  const tot=shown.reduce((a,e)=>({r:a.r+e.recv,s:a.s+e.spent}),{r:0,s:0});
+  const label=mode==='day'?fd:mode==='month'?fm:mode==='year'?fy:mode==='custom'?from+'_to_'+to:'All';
+
+  function submit(e){
+    e.preventDefault();
+    const recv=num(f.recv),spent=num(f.spent),cat=f.cat.trim();
+    if(!f.date||!cat)return toast('Date and category are required');
+    if(recv<=0&&spent<=0)return toast('Enter an amount received and/or spent');
+    const row={date:f.date,cat,recv,spent};
+    (editId?ENT.child(editId).set(row):ENT.push(row)).catch(fail);
+    toast(editId?'Entry updated':'Entry added');setEditId(null);setF({...blank,date:f.date});
+  }
+  const edit=x=>{setEditId(x.id);setF({date:x.date,cat:x.cat,recv:x.recv||'',spent:x.spent||''});formRef.current.scrollIntoView({behavior:'smooth'})};
+  const del=x=>{if(confirm(`Delete ${x.cat} on ${x.date}?`)){ENT.child(x.id).remove().catch(fail);if(editId===x.id){setEditId(null);setF(blank)}}};
+  const upd=k=>e=>setF({...f,[k]:e.target.value});
+  const download=()=>{
+    if(!shown.length)return toast('No data in this selection to download');
+    XLSX.writeFile(buildWB(shown,ym),`Business_Tracker_${label}.xlsx`);
+  };
+
+  const tabs=[['daily','Daily Transactions'],['expense','Expense Log'],['summary','Monthly Summary']];
+  const modes=[['day','Date'],['month','Month'],['year','Year'],['custom','Custom'],['all','All']];
+  return <div className="mx-auto max-w-6xl space-y-5 p-4 sm:p-6">
+    <h1 className="text-xl font-bold sm:text-2xl">Business Income & Expense Tracker</h1>
+    <div className="flex flex-wrap items-center gap-3 text-xs">
+      <span className={'rounded-full px-2 py-0.5 font-medium '+({live:'bg-emerald-100 text-emerald-700',loading:'bg-slate-200 text-slate-600',offline:'bg-amber-100 text-amber-700',denied:'bg-rose-100 text-rose-700'}[status])}>
+        {{live:'● Live · synced with Firebase',loading:'Connecting…',offline:'Offline — changes sync when back online',denied:'Permission denied'}[status]}</span>
+      {local.length>0&&status==='live'&&<button onClick={importLocal} className="text-indigo-600 underline">Upload {local.length} older local entries to cloud</button>}
+    </div>
+    {status==='denied'&&<div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">Firebase blocked access. In Firebase Console → Realtime Database → Rules, allow read/write on <code>entries</code> (see instructions), then reload.</div>}
+    {msg&&<div className="fixed bottom-4 right-4 z-10 rounded-lg bg-slate-900 px-4 py-2 text-sm text-white shadow-lg">{msg}</div>}
+
+    <form ref={formRef} onSubmit={submit} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="mb-3 text-sm font-semibold">{editId?'Edit transaction':'Add transaction'}</div>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <label className="text-xs text-slate-500">Date<input type="date" className={inp} value={f.date} onChange={upd('date')}/></label>
+        <label className="text-xs text-slate-500">Category<input className={inp} value={f.cat} onChange={upd('cat')} placeholder="Type any category"/></label>
+        <label className="text-xs text-slate-500">Amount Received<input type="number" min="0" step="0.01" className={inp} value={f.recv} onChange={upd('recv')} placeholder="0.00"/></label>
+        <label className="text-xs text-slate-500">Amount Spent<input type="number" min="0" step="0.01" className={inp} value={f.spent} onChange={upd('spent')} placeholder="0.00"/></label>
+        <div className="col-span-2 flex items-end gap-2 md:col-span-1">
+          <button className={btn+'flex-1 bg-emerald-600 text-white hover:bg-emerald-700'}>{editId?'Update':'Add entry'}</button>
+          {editId&&<button type="button" onClick={()=>{setEditId(null);setF(blank)}} className={btn+'border border-slate-300'}>Cancel</button>}
+        </div>
+      </div>
+    </form>
+
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <span className="text-sm font-medium">Show data for:</span>
+      <div className="flex overflow-hidden rounded-lg border border-slate-300">
+        {modes.map(([k,l])=><button key={k} onClick={()=>setMode(k)} className={'px-3 py-1.5 text-sm '+(mode===k?'bg-indigo-600 text-white':'bg-white hover:bg-slate-100')}>{l}</button>)}
+      </div>
+      {mode==='day'&&<input type="date" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={fd} onChange={e=>e.target.value&&setFd(e.target.value)}/>}
+      {mode==='month'&&<input type="month" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={fm} onChange={e=>e.target.value&&setFm(e.target.value)}/>}
+      {mode==='custom'&&<><input type="date" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={from} max={to} onChange={e=>e.target.value&&setFrom(e.target.value)}/><span className="text-sm text-slate-500">to</span><input type="date" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={to} min={from} onChange={e=>e.target.value&&setTo(e.target.value)}/></>}
+      {mode==='year'&&<input type="number" min="2000" max="2100" className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={fy} onChange={e=>setFy(e.target.value)}/>}
+      <button onClick={download} className={btn+'ml-auto bg-indigo-600 text-white hover:bg-indigo-700'}>Download Excel (.xlsx)</button>
+    </div>
+
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <Card label="Total Received" value={fmt(tot.r)} tone="text-emerald-600"/>
+      <Card label="Total Spent" value={fmt(tot.s)} tone="text-rose-600"/>
+      <Card label="Net Balance" value={fmt(tot.r-tot.s)} tone={sign(tot.r-tot.s)}/>
+    </div>
+
+    <div>
+      <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
+        {tabs.map(([k,l])=><button key={k} onClick={()=>setTab(k)} className={'-mb-px whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium '+(tab===k?'border-indigo-600 text-indigo-600':'border-transparent text-slate-500 hover:text-slate-800')}>{l}</button>)}
+      </div>
+      <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        {tab==='daily'&&<table className="w-full"><thead><tr><th className={th}>Date</th><th className={th}>Category</th><th className={th+' text-right'}>Amount Received</th><th className={th+' text-right'}>Amount Spent</th><th className={th}></th></tr></thead>
+          <tbody className="divide-y divide-slate-100">{[...shown].reverse().map(x=><tr key={x.id} className="hover:bg-slate-50">
+            <td className={td}>{x.date}</td><td className={td}>{x.cat}</td>
+            <td className={td+' text-right text-emerald-600'}>{x.recv?fmt(x.recv):''}</td><td className={td+' text-right text-rose-600'}>{x.spent?fmt(x.spent):''}</td>
+            <td className={td+' text-right'}><button onClick={()=>edit(x)} className="mr-3 text-indigo-600 hover:underline">Edit</button><button onClick={()=>del(x)} className="text-rose-600 hover:underline">Delete</button></td></tr>)}
+            {!shown.length&&<tr><td colSpan="5" className="p-8 text-center text-sm text-slate-400">No transactions for this selection.</td></tr>}</tbody></table>}
+        {tab==='expense'&&<table className="w-full"><thead><tr><th className={th}>Date</th><th className={th}>Category</th><th className={th+' text-right'}>Amount Spent</th></tr></thead>
+          <tbody className="divide-y divide-slate-100">{expenses.map(x=><tr key={x.id} className="hover:bg-slate-50"><td className={td}>{x.date}</td><td className={td}>{x.cat}</td><td className={td+' text-right text-rose-600'}>{fmt(x.spent)}</td></tr>)}
+            {!expenses.length&&<tr><td colSpan="3" className="p-8 text-center text-sm text-slate-400">No expenses for this selection.</td></tr>}</tbody>
+          {!!expenses.length&&<tfoot><tr className="bg-slate-50 font-semibold"><td className={td} colSpan="2">Total</td><td className={td+' text-right'}>{fmt(tot.s)}</td></tr></tfoot>}</table>}
+        {tab==='summary'&&<div><div className="px-3 pt-3 text-xs text-slate-500">Day 1–30 of {ym} (selected data only)</div><table className="w-full"><thead><tr><th className={th}>Day / Date</th><th className={th+' text-right'}>Total Spending</th><th className={th+' text-right'}>Total Received</th><th className={th+' text-right'}>Net Daily Balance</th></tr></thead>
+          <tbody className="divide-y divide-slate-100">{sum.rows.map(r=><tr key={r.day} className="hover:bg-slate-50"><td className={td}>Day {r.day} · {r.date}</td>
+            <td className={td+' text-right'}>{fmt(r.s)}</td><td className={td+' text-right'}>{fmt(r.r)}</td><td className={td+' text-right font-medium '+sign(r.n)}>{fmt(r.n)}</td></tr>)}</tbody>
+          <tfoot><tr className="bg-slate-100 font-semibold"><td className={td}>TOTAL</td><td className={td+' text-right'}>{fmt(sum.tot.s)}</td><td className={td+' text-right'}>{fmt(sum.tot.r)}</td><td className={td+' text-right '+sign(sum.tot.n)}>{fmt(sum.tot.n)}</td></tr></tfoot></table></div>}
+      </div>
+    </div>
+  </div>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script></body></html>
