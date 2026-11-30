@@ -48,11 +48,20 @@ function buildWB(entries,ym){
   const dc=(iso,f)=>N(serial(iso),f,'yyyy-mm-dd'), H=a=>a.map(h=>S(h));
   const s1=[H(['Date','Category','Amount Received','Amount Spent']),
     ...E.map(e=>[dc(e.date),S(e.cat),e.recv?N(e.recv,null,'0.00'):null,e.spent?N(e.spent,null,'0.00'):null])];
-  const ex=E.filter(e=>e.spent>0), s2=[H(['Date','Category','Amount Spent'])];
-  for(let i=2;i<=ex.length+101;i++){ // Excel-2010+ compatible filter, no array entry needed
-    const e=ex[i-2], f=c=>`IFERROR(INDEX(${D}!$${c}$1:$${c}$${L},AGGREGATE(15,6,ROW(${D}!$D$2:$D$${L})/(${D}!$D$2:$D$${L}>0),ROWS(A$2:A${i}))),"")`;
-    s2.push([e?dc(e.date,f('A')):S('',f('A')),S(e?e.cat:'',f('B')),e?N(e.spent,f('D'),'0.00'):S('',f('D'))]);
-  }
+  const put=(a,i,j,c)=>{a[i]=a[i]||[];a[i][j]=c};
+  const log=(key,title)=>{ // filtered log sheet (Excel-2010+ compatible, no array entry needed); key: 'spent'->col D, 'recv'->col C
+    const col=key==='spent'?'D':'C', ex=E.filter(e=>e[key]>0), a=[H(['Date','Category',title])];
+    for(let i=2;i<=ex.length+101;i++){
+      const e=ex[i-2], f=c=>`IFERROR(INDEX(${D}!$${c}$1:$${c}$${L},AGGREGATE(15,6,ROW(${D}!$${col}$2:$${col}$${L})/(${D}!$${col}$2:$${col}$${L}>0),ROWS(A$2:A${i}))),"")`;
+      a.push([e?dc(e.date,f('A')):S('',f('A')),S(e?e.cat:'',f('B')),e?N(e[key],f(col),'0.00'):S('',f(col))]);
+    }
+    const tt=ex.reduce((x,e)=>x+e[key],0);
+    put(a,0,4,S('Total '+(key==='spent'?'Spent':'Received')));put(a,0,5,N(tt,`SUM(C2:C${ex.length+101})`,'0.00'));
+    return a;
+  };
+  const tr=E.reduce((a,e)=>a+e.recv,0), ts=E.reduce((a,e)=>a+e.spent,0); // totals sit beside the data so they never feed the filter/SUMIFS
+  [['Total Received',N(tr,`SUM(C2:C${L})`,'0.00')],['Total Spent',N(ts,`SUM(D2:D${L})`,'0.00')],['Net Balance',N(tr-ts,'G1-G2','0.00')]].forEach(([k,v],i)=>{put(s1,i,5,S(k));put(s1,i,6,v)});
+  const s2=log('spent','Amount Spent'), s4=log('recv','Amount Received');
   const n=rows.length, t=n+2, last=n+1;
   const s3=[[...H(['Day / Date','Total Spending','Total Received','Net Daily Balance'])]];
   rows.forEach((x,i)=>{const r=i+2;s3.push([dc(x.date),
@@ -62,8 +71,9 @@ function buildWB(entries,ym){
   s3.push([S('TOTAL'),N(tot.s,`SUM(B2:B${last})`,'0.00'),N(tot.r,`SUM(C2:C${last})`,'0.00'),N(tot.n,`SUM(D2:D${last})`,'0.00')]);
   const mk=(a,w)=>{const ws=XLSX.utils.aoa_to_sheet(a);ws['!cols']=w.map(wch=>({wch}));return ws};
   const wb=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb,mk(s1,[14,22,18,16]),D);
-  XLSX.utils.book_append_sheet(wb,mk(s2,[14,22,16]),'Expense_Log');
+  XLSX.utils.book_append_sheet(wb,mk(s1,[14,22,18,16,3,16,14]),D);
+  XLSX.utils.book_append_sheet(wb,mk(s2,[14,22,16,3,14,14]),'Expense_Log');
+  XLSX.utils.book_append_sheet(wb,mk(s4,[14,22,18,3,16,14]),'Received_Log');
   XLSX.utils.book_append_sheet(wb,mk(s3,[18,16,16,18]),'Monthly_Summary');
   return wb;
 }
@@ -162,7 +172,7 @@ function App(){
       {mode==='month'&&<input type="month" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={fm} onChange={e=>e.target.value&&setFm(e.target.value)}/>}
       {mode==='custom'&&<><input type="date" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={from} max={to} onChange={e=>e.target.value&&setFrom(e.target.value)}/><span className="text-sm text-slate-500">to</span><input type="date" className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={to} min={from} onChange={e=>e.target.value&&setTo(e.target.value)}/></>}
       {mode==='year'&&<input type="number" min="2000" max="2100" className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-sm" value={fy} onChange={e=>setFy(e.target.value)}/>}
-      <button onClick={download} className={btn+'ml-auto bg-indigo-600 text-white hover:bg-indigo-700'}>Download Excel (.xlsx)</button>
+      <button onClick={download} className={btn+'ml-auto bg-indigo-600 text-white hover:bg-indigo-700'}>Download All (.xlsx)</button>
     </div>
 
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
