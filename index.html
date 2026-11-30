@@ -22,6 +22,8 @@ firebase.initializeApp({
   messagingSenderId:"879607708323",
   appId:"1:879607708323:web:39f17fe27cf2c0fec09d16"
 });
+const SHEET_HOOK='https://script.google.com/macros/s/AKfycbz0tc3ulfzQe-Nnxh7IHH7-hV7dWrdfXAR3O9a2g5AlUimZnnb8JKnInYUQMuL4eZRc/exec'; // optional: Apps Script Web app URL for instant Google Sheet sync
+const ping=()=>{if(SHEET_HOOK)fetch(SHEET_HOOK,{mode:'no-cors'}).catch(()=>{})};
 const db=firebase.database(), ENT=db.ref('entries'); // data lives at /entries/<id>
 const fmt=n=>CUR+(+n||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const today=()=>new Date().toLocaleDateString('en-CA');
@@ -126,11 +128,11 @@ function App(){
     if(!f.date||!cat)return toast('Date and category are required');
     if(recv<=0&&spent<=0)return toast('Enter an amount received and/or spent');
     const row={date:f.date,cat,recv,spent};
-    (editId?ENT.child(editId).set(row):ENT.push(row)).catch(fail);
+    (editId?ENT.child(editId).set(row):ENT.push(row)).then(ping).catch(fail);
     toast(editId?'Entry updated':'Entry added');setEditId(null);setF({...blank,date:f.date});
   }
   const edit=x=>{setEditId(x.id);setF({date:x.date,cat:x.cat,recv:x.recv||'',spent:x.spent||''});formRef.current.scrollIntoView({behavior:'smooth'})};
-  const del=x=>{if(confirm(`Delete ${x.cat} on ${x.date}?`)){ENT.child(x.id).remove().catch(fail);if(editId===x.id){setEditId(null);setF(blank)}}};
+  const del=x=>{if(confirm(`Delete ${x.cat} on ${x.date}?`)){ENT.child(x.id).remove().then(ping).catch(fail);if(editId===x.id){setEditId(null);setF(blank)}}};
   const upd=k=>e=>setF({...f,[k]:e.target.value});
   const download=()=>{
     if(!shown.length)return toast('No data in this selection to download');
